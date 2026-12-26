@@ -1,3 +1,37 @@
+# External Check 1.1.3
+
+Fixes from the review of 1.1.2, and from a new test that found similar cases. Records from every earlier version are
+upgraded and kept.
+
+**If you use 1.1.2, update.** It never changes your files, but it could say that a file had a good copy when the copy had
+gone or changed.
+
+| | Finding | On the 1.1.2 code | Fix |
+| --- | --- | --- | --- |
+| 1 | After a check was stopped, a file it had seen was gone could still count as a copy | Reproduced. The same went for a file that had changed | Before any reading, every file that has gone or looks different is marked as one not to rely on. Only reading it again clears the mark. |
+| 2 | Forgetting a missing file could bring back an older good result for it | Reproduced. So did Stop Checking, and recording a whole drive after a file in a recorded folder had gone | A result that shows something wrong marks the file's other records too, so nothing is left to bring back. |
+| 3 | Upgrading from 1.1.1 could trust the older of two results | Reproduced | Two records of one file that don't agree are both marked until the next check. The checksums are kept. |
+
+## A new kind of test
+
+`SelfTest/RandomUse.swift` deletes, renames, damages, edits and restores files at random, and stops, resumes, forgets and
+reopens in between. After each step it compares what External Check says with what is really on the drives.
+
+- 1.1.2 gave a wrong answer in 379 of 2,000 rounds.
+- 1.1.3 gave none in the same 2,000. `test.sh` runs 60 of them.
+
+## Tested
+
+- On Linux, with stand-ins for the Mac-only parts: all 219 tests.
+- 1.1.2 passed all 182 of its tests on the owner's Mac.
+
+## Still to be tested on a Mac
+
+- `bash test.sh` and `bash build.sh` for this version
+- Command-Q straight after typing, and cancelling when a save fails
+- Ejecting by hand and automatically, and a disk with two partitions
+- The sidebar and notifications after a skipped file
+
 # External Check 1.1.2
 
 Fixes from the follow-up review of 1.1.1, the same day. The letters are the review's. Records from every earlier version

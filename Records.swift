@@ -92,6 +92,7 @@ struct FileRecord {
     var failedTry: String?     // why the last try at reading it failed, when `outcome` is from an earlier one
     var absentSince: Int64?    // the first run that found it gone
     var arrived: Int64?        // the run that recorded it
+    var isDoubted = false      // something has shown that it may not be as recorded. Only reading it clears this
 }
 
 struct SavedCheck {
@@ -197,6 +198,27 @@ final class Records: @unchecked Sendable {
         ALTER TABLE files ADD COLUMN absent_since INTEGER;
         ALTER TABLE files ADD COLUMN arrived INTEGER;
         ALTER TABLE locations ADD COLUMN runs INTEGER NOT NULL DEFAULT 0;
+        """,
+        // Where an older version has two records of one file that don't agree,
+        // there is no telling which came last, so neither is relied on.
+        """
+        ALTER TABLE files ADD COLUMN doubted INTEGER NOT NULL DEFAULT 0;
+        UPDATE files SET doubted = 1 WHERE outcome IN ('good', 'new', 'moved', 'unreliable', 'edited') AND absent_since IS NOT NULL;
+        CREATE TEMP TABLE pairs AS
+            SELECT i.id AS one, o.id AS other FROM
+                (SELECT lo.id AS outer_id, li.id AS inner_id,
+                    CASE WHEN lo.path_on_volume = '' THEN li.path_on_volume
+                        ELSE substr(li.path_on_volume, length(lo.path_on_volume) + 2) END || '/' AS folder
+                 FROM locations lo JOIN locations li ON li.volume = lo.volume AND li.id != lo.id
+                 WHERE (lo.path_on_volume = '' AND li.path_on_volume != '')
+                    OR substr(li.path_on_volume, 1, length(lo.path_on_volume) + 1) = lo.path_on_volume || '/')
+                JOIN files i ON i.location = inner_id
+                JOIN files o ON o.location = outer_id AND o.path = folder || i.path
+            WHERE i.outcome IS NOT NULL AND o.outcome IS NOT NULL
+                AND NOT (i.outcome IN ('good', 'new', 'moved') AND o.outcome IN ('good', 'new', 'moved') AND i.hash = o.hash);
+        UPDATE files SET doubted = 1 WHERE outcome IN ('good', 'new', 'moved', 'unreliable', 'edited')
+            AND id IN (SELECT one FROM temp.pairs UNION SELECT other FROM temp.pairs);
+        DROP TABLE temp.pairs;
         """,
     ]
 
@@ -376,7 +398,7 @@ final class Records: @unchecked Sendable {
 
     private static let columns = """
         id, path, hash, size, modified, imported, last_checked, last_check, outcome, detail, \
-        seen_hash, seen_size, seen_modified, failed_try, absent_since, arrived
+        seen_hash, seen_size, seen_modified, failed_try, absent_since, arrived, doubted
         """
 
     /// Numbers each look at a file, successful or not, in the order they
@@ -417,7 +439,8 @@ final class Records: @unchecked Sendable {
                    imported: row.int(5) == 1, lastChecked: row.date(6), lastCheck: row.int(7),
                    outcome: row.text(8).flatMap(Outcome.init), detail: row.text(9),
                    seenHash: seen == hash ? hash : seen, seenSize: row.int(11), seenModified: row.int(12),
-                   failedTry: row.text(13), absentSince: row.int(14), arrived: row.int(15))
+                   failedTry: row.text(13), absentSince: row.int(14), arrived: row.int(15),
+                   isDoubted: row.int(16) == 1)
     }
 
     func file(_ id: Int64) throws -> FileRecord? {
@@ -427,7 +450,9 @@ final class Records: @unchecked Sendable {
     }
 
     /// Numbers each look through a location, and notes which files weren't there.
-    func beginRun(of location: Location, absent: [FileRecord], present: [FileRecord]) throws -> Int64 {
+    /// `doubted` are ones that can't be relied on until they are read, in any
+    /// location. All this is saved before any reading, which can be cut off.
+    func beginRun(of location: Location, absent: [FileRecord], present: [FileRecord], doubted: [FileRecord]) throws -> Int64 {
         var number: Int64 = 0
         try transaction {
             try run("UPDATE locations SET runs = runs + 1 WHERE id = ?", location.id)
@@ -438,8 +463,38 @@ final class Records: @unchecked Sendable {
             for file in present where file.absentSince != nil {
                 try run("UPDATE files SET absent_since = NULL WHERE id = ?", file.id)
             }
+            for file in doubted where !file.isDoubted {
+                try run("UPDATE files SET doubted = 1 WHERE id = ?", file.id)
+            }
         }
         return number
+    }
+
+    /// Every location that shares files with this one, and how to turn a path
+    /// there into a path here. That gives nil for files this one doesn't cover.
+    func sharing(_ location: Location) throws -> [(location: Location, path: (String) -> String?)] {
+        try overlaps().compactMap { pair in
+            if pair.outer.id == location.id { return (pair.inner, { pair.folder + $0 }) }
+            if pair.inner.id == location.id {
+                return (pair.outer, { $0.hasPrefix(pair.folder) ? String($0.dropFirst(pair.folder.count)) : nil })
+            }
+            return nil
+        }
+    }
+
+    /// Other records of the same file no longer say how it is, unless they
+    /// expect the contents it was just found to have.
+    private func doubtOthers(_ path: String, in location: Int64, unless hash: String? = nil) throws {
+        for pair in try overlaps() {
+            let other: (location: Int64, path: String)
+            if pair.inner.id == location {
+                other = (pair.outer.id, pair.folder + path)
+            } else if pair.outer.id == location, path.hasPrefix(pair.folder) {
+                other = (pair.inner.id, String(path.dropFirst(pair.folder.count)))
+            } else { continue }
+            try run("UPDATE files SET doubted = 1 WHERE location = ? AND path = ? AND doubted = 0 AND hash IS NOT ?",
+                    other.location, other.path, hash)
+        }
     }
 
     /// How many files a check has dealt with, by what it found.
@@ -467,6 +522,8 @@ final class Records: @unchecked Sendable {
             SELECT min(last_checked) FROM files WHERE location = ? AND last_checked IS NOT NULL
                 AND (outcome IS NULL OR outcome NOT IN ('missing', 'unreadable', 'notChecked'))
             """, location.id) { summary.oldestCheck = $0.date(0) }
+        try rows("SELECT count(*) FROM files WHERE location = ? AND doubted = 1 AND outcome IN ('good', 'new', 'moved')",
+                 location.id) { summary.doubted = Int($0.int(0)!) }
         summary.unfinished = try unfinishedCheck(of: location) != nil
         try rows("SELECT unopened, unopened_example FROM locations WHERE id = ?", location.id) {
             summary.unopened = Int($0.int(0) ?? 0)
@@ -498,6 +555,7 @@ final class Records: @unchecked Sendable {
                 """, location.id, found.path, hash, read ? found.size : nil, read ? found.modified : nil,
                 Date(), read ? Date() : nil, check.id, outcome.rawValue, detail, hash, found.size, found.modified,
                 Int64(read ? 1 : 0), number)
+            try doubtOthers(found.path, in: location.id, unless: hash)
         }
     }
 
@@ -505,7 +563,7 @@ final class Records: @unchecked Sendable {
     func confirm(_ record: FileRecord, as found: FoundFile, _ outcome: Outcome, check: SavedCheck) throws {
         let changed = try runCounting("""
             UPDATE files SET path = ?, size = ?, modified = ?, last_checked = ?, last_check = ?, outcome = ?, detail = NULL,
-                failed_try = NULL, absent_since = NULL, looked = \(Records.nextLook), seen_hash = hash, seen_size = ?, seen_modified = ? WHERE id = ?
+                failed_try = NULL, absent_since = NULL, doubted = 0, looked = \(Records.nextLook), seen_hash = hash, seen_size = ?, seen_modified = ? WHERE id = ?
             """, found.path, found.size, found.modified, Date(), check.id, outcome.rawValue,
             found.size, found.modified, record.id)
         // Better to stop, and undo the step, than to lose track of a file.
@@ -522,27 +580,33 @@ final class Records: @unchecked Sendable {
     /// Something is wrong. What was expected is kept until it is accepted.
     func report(_ record: FileRecord, _ outcome: Outcome, seen: FoundFile?, hash: String? = nil,
                 detail: String? = nil, check: SavedCheck) throws {
-        try run("""
-            UPDATE files SET outcome = ?, detail = ?, failed_try = NULL, looked = \(Records.nextLook), last_check = ?, last_checked = coalesce(?, last_checked),
-                seen_hash = ?, seen_size = ?, seen_modified = ? WHERE id = ?
-            """, outcome.rawValue, detail, check.id, hash == nil ? nil : Date(), hash, seen?.size, seen?.modified, record.id)
+        try transaction {
+            try run("""
+                UPDATE files SET outcome = ?, detail = ?, failed_try = NULL, doubted = 0, looked = \(Records.nextLook), last_check = ?, last_checked = coalesce(?, last_checked),
+                    seen_hash = ?, seen_size = ?, seen_modified = ? WHERE id = ?
+                """, outcome.rawValue, detail, check.id, hash == nil ? nil : Date(), hash, seen?.size, seen?.modified, record.id)
+            var location: Int64?
+            try rows("SELECT location FROM files WHERE id = ?", record.id) { location = $0.int(0) }
+            if let location = location { try doubtOthers(record.path, in: location) }
+        }
     }
 
     func delete(_ id: Int64) throws { try run("DELETE FROM files WHERE id = ?", id) }
 
     /// Takes a file as it is now to be right. A missing file is forgotten.
-    /// Returns false if there is nothing to accept, or the last try at reading it failed.
+    /// Returns false if there is nothing to accept, or
+    /// it has to be read again first.
     @discardableResult
     func accept(_ record: FileRecord) throws -> Bool {
-        guard record.failedTry == nil else { return false }
+        guard record.failedTry == nil, !record.isDoubted else { return false }
         switch record.outcome {
         case .missing:
-            return try runCounting("DELETE FROM files WHERE id = ? AND outcome = 'missing' AND failed_try IS NULL", record.id) == 1
+            return try runCounting("DELETE FROM files WHERE id = ? AND outcome = 'missing' AND failed_try IS NULL AND doubted = 0", record.id) == 1
         case .edited, .damaged, .differs:
             guard record.seenHash != nil else { return false }
             return try runCounting("""
                 UPDATE files SET hash = seen_hash, size = seen_size, modified = seen_modified, imported = 0,
-                    outcome = 'good', detail = NULL WHERE id = ? AND seen_hash = ? AND failed_try IS NULL
+                    outcome = 'good', detail = NULL WHERE id = ? AND seen_hash = ? AND failed_try IS NULL AND doubted = 0
                 """, record.id, record.seenHash) == 1
         default:
             return false
@@ -624,7 +688,7 @@ final class Records: @unchecked Sendable {
         var candidates: [(file: PlacedFile, look: Int64)] = []
         try rows("""
             SELECT f.location, f.path, f.size, \(Records.unit) = ? AS same, f.last_checked, coalesce(f.looked, 0)
-            FROM \(Records.joined) WHERE f.hash = ? AND f.id != ? AND f.outcome IN \(Records.sound)
+            FROM \(Records.joined) WHERE f.hash = ? AND f.id != ? AND f.outcome IN \(Records.sound) AND f.doubted = 0
             ORDER BY same, f.last_checked DESC LIMIT 200
             """, own.unit, hash, record.id) {
             candidates.append((PlacedFile(location: $0.int(0)!, path: $0.text(1)!, size: $0.int(2),
@@ -678,13 +742,13 @@ final class Records: @unchecked Sendable {
         let files = """
             FROM \(Records.joined)
             WHERE (f.outcome IN \(Records.sound) OR f.outcome = 'unreliable' OR (f.outcome = 'edited' AND f.seen_hash IS NOT NULL AND f.failed_try IS NULL))
-                AND f.id NOT IN (SELECT id FROM temp.superseded)
+                AND f.doubted = 0 AND f.id NOT IN (SELECT id FROM temp.superseded)
             """
-        // The rest: missing, damaged, not read this time, or known only from a Copy Done list.
+        // The rest: missing, damaged, not read this time, in doubt, or known only from a Copy Done list.
         try rows("""
             SELECT count(*) FROM files f WHERE f.id NOT IN (SELECT id FROM temp.superseded)
                 AND '/' || f.path NOT LIKE '%/.%' AND coalesce(f.seen_size, f.size, 1) > 0
-                AND (f.outcome IS NULL OR f.outcome IN ('notChecked', 'unreadable', 'damaged', 'differs', 'missing')
+                AND (f.outcome IS NULL OR f.doubted = 1 OR f.outcome IN ('notChecked', 'unreadable', 'damaged', 'differs', 'missing')
                     OR (f.outcome = 'edited' AND (f.seen_hash IS NULL OR f.failed_try IS NOT NULL)))
             """) { result.notCompared = Int($0.int(0)!) }
         try rows("""

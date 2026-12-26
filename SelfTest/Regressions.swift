@@ -328,4 +328,133 @@ func regressions(scratch: URL, one: URL, two: URL) throws {
         check(report.ending == .finished && outcomes(records, location) == ["c.txt moved", "z.txt new"],
               "a file renamed between two cut-off checks has moved", "\(report.ending) \(outcomes(records, location))")
     }
+
+    // The release review, of version 1.1.2, and cases like the ones it found.
+
+    /// What Only One Copy lists, and whether it gives the all-clear.
+    func compared(_ records: Records) throws -> (single: [String], allClear: Bool) {
+        let found = try records.singles()
+        return (found.folders.flatMap { $0.files }.map { ($0.path as NSString).lastPathComponent }.sorted(), found.everythingIsCopied)
+    }
+    /// Damages the track on the first drive, and says whether another copy is offered.
+    func isOffered(_ records: Records, _ a: Location, _ first: URL) throws -> Bool {
+        damage(first.appendingPathComponent("track.mp3"))
+        _ = engine(records, a, first).run()
+        let hurt = try records.files(in: a, .damaged)
+        guard hurt.count == 1 else { return true }
+        let offered = try records.goodCopy(of: hurt[0]) != nil
+        damage(first.appendingPathComponent("track.mp3"))       // the same change again puts it back
+        _ = engine(records, a, first).run()
+        return offered
+    }
+    func reopened() throws -> Records { try Records(file: scratch.appendingPathComponent("review \(number - 1)/records.sqlite")) }
+
+    print("Release 1: a file that has gone isn't relied on, even if the check is stopped")
+    for what in ["deleted", "renamed", "changed", "deleted, and recorded twice"] {
+        let (first, records, a, _) = try fresh(["track.mp3": "a track"], on: one)
+        let (second, _, _, _) = try fresh([:], on: two)
+        let music = second.appendingPathComponent("Music"), track = music.appendingPathComponent("track.mp3")
+        try fm.createDirectory(at: music, withIntermediateDirectories: true)
+        write("a track", track)
+        let b = try records.add(second, name: "B")
+        _ = engine(records, a, first).run()
+        _ = engine(records, b, second).run()
+        if what.contains("twice") { _ = engine(records, try records.add(music, name: "Music"), music).run() }
+        check(try compared(records).allClear, "both copies are there (\(what))")
+        switch what {
+        case "renamed": try fm.moveItem(at: track, to: music.appendingPathComponent("z track.mp3"))
+        case "changed": write("something else now", track)
+        default: try fm.removeItem(at: track)
+        }
+        try Data(repeating: 7, count: 9_000_000).write(to: second.appendingPathComponent("a large file"))
+        let cutOff = engine(records, b, second)
+        cutOff.afterReading = { _ in cutOff.control.stop() }
+        _ = cutOff.run()
+        let again = try reopened()
+        check(try !compared(again).allClear, "there is no all-clear once it has \(what == "changed" ? "changed" : "gone")")
+        check(try !isOffered(again, a, first), "and it isn't offered as a good copy")
+        _ = engine(again, b, second).run()
+        if what.hasPrefix("renamed") {
+            check(try !compared(again).single.contains("track.mp3") && isOffered(again, a, first), "finishing the check finds where it went")
+        } else {
+            check(try compared(again).single.contains("track.mp3") && !isOffered(again, a, first), "finishing the check shows there is only one copy")
+        }
+    }
+    do {
+        // It comes back, but nobody has read it since.
+        let (first, records, a, _) = try fresh(["track.mp3": "a track"], on: one)
+        let (second, _, _, _) = try fresh(["track.mp3": "a track"], on: two)
+        let b = try records.add(second, name: "B")
+        _ = engine(records, a, first).run()
+        _ = engine(records, b, second).run()
+        let track = second.appendingPathComponent("track.mp3"), away = scratch.appendingPathComponent("away \(number)")
+        try fm.moveItem(at: track, to: away)
+        try Data(repeating: 7, count: 9_000_000).write(to: second.appendingPathComponent("a large file"))
+        for isBack in [false, true] {
+            if isBack { try fm.moveItem(at: away, to: track) }
+            let cutOff = engine(records, b, second)
+            cutOff.afterReading = { _ in cutOff.control.stop() }
+            _ = cutOff.run()
+        }
+        check(try !isOffered(records, a, first), "a file that comes back isn't relied on until it is read")
+        _ = engine(records, b, second).run()
+        check(try isOffered(records, a, first), "and then it is")
+    }
+
+    print("Release 2: forgetting a problem doesn't bring back an older result")
+    for way in ["Forget", "Stop Checking", "damaged, then Stop Checking", "never recorded by the newer check"] {
+        let (first, records, a, _) = try fresh(["track.mp3": "a track"], on: one)
+        let (second, _, _, _) = try fresh(["other.txt": "other"], on: two)
+        write("other", first.appendingPathComponent("other.txt"))
+        let music = second.appendingPathComponent("Music"), track = music.appendingPathComponent("track.mp3")
+        try fm.createDirectory(at: music, withIntermediateDirectories: true)
+        write("a track", track)
+        let folder = try records.add(music, name: "Music")
+        _ = engine(records, a, first).run()
+        _ = engine(records, folder, music).run()
+        let whole = try records.add(second, name: "Whole")
+        if !way.hasPrefix("never") { _ = engine(records, whole, second).run() }
+        if way.hasPrefix("damaged") { damage(track) } else { try fm.removeItem(at: track) }
+        _ = engine(records, whole, second).run()
+        if way == "Forget" { for file in try records.files(in: whole, .missing) { try records.accept(file) } }
+        if way.contains("Stop Checking") { try records.remove(whole) }
+        let again = try reopened()
+        check(try !compared(again).allClear && !isOffered(again, a, first), "the older result isn't used (\(way))")
+        if way.hasPrefix("damaged") { damage(track) } else { write("a track", track) }
+        _ = engine(again, folder, music).run()
+        if !way.contains("Stop Checking") { _ = engine(again, whole, second).run() }
+        check(try isOffered(again, a, first), "it is trusted again once it has been read")
+    }
+
+    print("Release 3: upgrading doesn't guess which of two results came last")
+    for (version, name) in [(3, "1.1.1"), (4, "1.1.2")] {
+        for outcome in ["damaged", "missing"] {
+            number += 1
+            let file = scratch.appendingPathComponent("review \(number)/records.sqlite")
+            var old: Records? = try Records(file: file, version: version)
+            // The folder was read in check 3, and after that the whole drive in check 2, carried on.
+            try old!.script("""
+                INSERT INTO locations (id, name, volume, path, path_on_volume) VALUES
+                    (1, 'A', 'AAA', '/Volumes/A', ''), (2, 'B', 'BBB', '/Volumes/B', ''), (3, 'Music', 'BBB', '/Volumes/B/Music', 'Music');
+                INSERT INTO checks (id, location, started, ended, finished) VALUES (1, 1, 1, 1, 1), (2, 2, 2, 5, 1), (3, 3, 3, 3, 1);
+                INSERT INTO files (location, path, hash, size, modified, first_recorded, last_checked, last_check, outcome, seen_size, seen_modified) VALUES
+                    (1, 'track.mp3', 'x', 9, 9, 1, 1, 1, 'good', 9, 9), (2, 'Music/track.mp3', 'x', 9, 9, 1, 4, 2, '\(outcome)', 9, 9),
+                    (3, 'track.mp3', 'x', 9, 9, 1, 3, 3, 'good', 9, 9), (1, 'same.txt', 'y', 9, 9, 1, 1, 1, 'good', 9, 9),
+                    (2, 'Music/same.txt', 'y', 9, 9, 1, 4, 2, 'good', 9, 9), (3, 'same.txt', 'y', 9, 9, 1, 3, 3, 'good', 9, 9);
+                """)
+            if version == 4 { try old!.script("UPDATE files SET looked = last_check") }
+            old = nil
+            let records = try Records(file: file)
+            let mine = try records.files(in: try records.locations()[0])
+            let result = try compared(records)
+            check(try !result.allClear && result.single == ["track.mp3"] && records.goodCopy(of: mine[1]) == nil,
+                  "a \(outcome) file from \(name) isn't trusted", "\(result)")
+            check(try records.goodCopy(of: mine[0]) != nil, "one that both records agree on still is")
+            let place = try records.locations()[2], third = try records.files(in: place)
+            check(third.allSatisfy { $0.hash == "x" || $0.hash == "y" }, "the checksums are kept")
+            let run = try records.beginCheck(of: place, part: nil)
+            try records.confirm(third[1], as: FoundFile(path: "track.mp3", size: 9, modified: 9, onlyInCloud: false), .good, check: run)
+            check(try records.goodCopy(of: mine[1]) != nil, "and it is trusted again after a new check")
+        }
+    }
 }

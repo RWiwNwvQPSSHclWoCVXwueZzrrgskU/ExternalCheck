@@ -23,7 +23,8 @@ trap cleanup EXIT
 echo "Building the tests..."
 swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos13.0" \
     Checksums.swift ChecksumLists.swift CheckEngine.swift DriveFiles.swift Records.swift Summary.swift Volume.swift \
-    DiskUse.swift Edits.swift SelfTest/Regressions.swift SelfTest/main.swift -o "$WORK/selftest"
+    DiskUse.swift Edits.swift SelfTest/Regressions.swift SelfTest/RandomUse.swift \
+    SelfTest/main.swift -o "$WORK/selftest"
 
 mkdir "$WORK/apfs" "$WORK/exfat" "$WORK/files"
 hdiutil create -quiet -size 200m -fs APFS -volname ExternalCheckTest "$WORK/apfs.dmg"

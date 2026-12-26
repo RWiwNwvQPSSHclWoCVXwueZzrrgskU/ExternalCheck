@@ -621,7 +621,8 @@ struct ProblemGroup: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(file.path).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(file.path)
-                if let detail = file.failedTry.map({ "Couldn't be read the last time: \($0)" }) ?? file.detail {
+                if let detail = file.failedTry.map({ "Couldn't be read the last time: \($0)" })
+                    ?? (file.isDoubted ? "Something has changed since. Check again first." : file.detail) {
                     Text(detail).font(.caption).foregroundColor(.secondary).lineLimit(1).help(detail)
                 }
                 if let copy = list.goodCopies[file.id] {
@@ -634,7 +635,7 @@ struct ProblemGroup: View {
             if outcome != .missing {
                 Button("Show in Finder") { model.showInFinder(file, in: location) }.disabled(!isConnected)
             }
-            switch file.failedTry == nil ? outcome : .notChecked {        // nothing to accept until it's been read again
+            switch file.failedTry == nil && !file.isDoubted ? outcome : .notChecked {        // nothing to accept until it's been read again
             case .missing: Button("Forget") { model.accept(file, in: location) }
             case .edited: Button("Accept") { model.accept(file, in: location) }
             case .damaged, .differs: Button("Accept…") { model.accept(file, in: location) }
@@ -743,7 +744,7 @@ struct SinglesView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if singles.notCompared > 0 {
-                        Label("\(Summary.files(singles.notCompared)) couldn't be compared, because they are missing or damaged, or haven't been read successfully. They may have no other copy.", systemImage: "exclamationmark.triangle.fill")
+                        Label("\(Summary.files(singles.notCompared)) couldn't be compared, because they are missing or damaged, or have to be read again to be sure. They may have no other copy.", systemImage: "exclamationmark.triangle.fill")
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if !incomplete(singles).isEmpty {

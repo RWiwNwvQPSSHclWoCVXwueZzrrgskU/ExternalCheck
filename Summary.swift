@@ -9,6 +9,7 @@ struct Summary: Equatable {
     var unfinished = false
     var unopened = 0               // folders or items that couldn't be opened the last time it looked
     var unopenedExample = ""
+    var doubted = 0                // good before, but they have to be read again to be sure
 
     enum Mood { case none, good, notice, problem }
     struct Verdict: Equatable {
@@ -45,6 +46,10 @@ struct Summary: Equatable {
         if notYetRead > 0 {
             return Verdict(mood: .none, title: "Not checked yet",
                            detail: "\(Summary.files(notYetRead)) known from Copy Done, waiting to be read.")
+        }
+        if doubted > 0 {
+            return Verdict(mood: .notice, title: doubted == 1 ? "1 file needs checking again" : "\(doubted.formatted()) files need checking again",
+                           detail: "Something has changed since they were last read. The next check reads them first.")
         }
         let blocked = counts[.notChecked] ?? 0
         if blocked > 0 {

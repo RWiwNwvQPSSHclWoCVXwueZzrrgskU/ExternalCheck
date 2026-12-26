@@ -146,12 +146,30 @@ final class CheckEngine: @unchecked Sendable {
         for record in try records.files(in: location) { known[record.path] = record }
         do {
             var absent = known
-            var returned: [FileRecord] = []
+            var returned: [FileRecord] = [], doubted: [FileRecord] = []
             for found in listing.files {
-                if let record = absent.removeValue(forKey: found.path), record.absentSince != nil { returned.append(record) }
+                guard let record = absent.removeValue(forKey: found.path) else { continue }
+                if record.absentSince != nil { returned.append(record) }
+                if record.size != nil && !looksTheSame(record, found) { doubted.append(record) }
+            }
+            // One known to be missing already isn't relied on.
+            doubted += absent.values.filter { $0.outcome != .missing }
+
+            // This look says as much about the same files recorded in another location.
+            let sharing = try records.sharing(location)
+            if !sharing.isEmpty {
+                var here: [String: FoundFile] = [:]
+                for found in listing.files { here[found.path] = found }
+                for (other, path) in sharing {
+                    for record in try records.files(in: other) where !record.isDoubted && record.outcome != .missing {
+                        guard let path = path(record.path) else { continue }
+                        if let found = here[path], record.size == nil || looksTheSame(record, found) { continue }
+                        doubted.append(record)
+                    }
+                }
             }
             runNumber = try records.beginRun(of: location,
-                absent: absent.values.filter { listing.couldNotLook(at: $0.path) == nil }, present: returned)
+                absent: absent.values.filter { listing.couldNotLook(at: $0.path) == nil }, present: returned, doubted: doubted)
         }
         var new: [Job] = [], first: [Job] = [], routine: [Job] = []
         for found in listing.files {
@@ -161,7 +179,7 @@ final class CheckEngine: @unchecked Sendable {
                 try noteNotChecked(found, record, "It is only in the cloud, and reading it would download it.")
             } else if record?.hash == nil {
                 new.append(Job(found: found, record: record))
-            } else if let record = record, record.size == nil || !looksTheSame(record, found)
+            } else if let record = record, record.size == nil || record.isDoubted || !looksTheSame(record, found)
                         || record.outcome == .notChecked || record.outcome.map(Outcome.problems.contains) == true {
                 first.append(Job(found: found, record: record))
             } else {
@@ -216,7 +234,7 @@ final class CheckEngine: @unchecked Sendable {
 
     /// Dealt with earlier in this same check, and not touched since.
     private func isDone(_ record: FileRecord, _ found: FoundFile) -> Bool {
-        record.lastCheck == check.id && record.outcome != .missing
+        record.lastCheck == check.id && record.outcome != .missing && !record.isDoubted
             && record.seenSize == found.size && record.seenModified == found.modified
     }
 

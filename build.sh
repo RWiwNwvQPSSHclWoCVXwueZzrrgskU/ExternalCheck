@@ -12,7 +12,7 @@ EXEC_NAME="ExternalCheck"
 BUNDLE_ID="local.externalcheck"
 SOURCES=(Checksums.swift ChecksumLists.swift CheckEngine.swift DriveFiles.swift Records.swift
          Summary.swift DiskUse.swift Edits.swift Volume.swift AppModel.swift Views.swift ExternalCheckApp.swift)
-VERSION="1.1.2"
+VERSION="1.1.3"
 MIN_MACOS="13.0"
 ARCHS=(arm64 x86_64)
 

@@ -127,7 +127,7 @@ do {
     check(list.count == 2 && !list.contains { $0.volumeID == "CCCC" }, "a drive can be deleted", "\(list)")
 }
 
-for (version, name) in [(1, "1.0"), (2, "1.1"), (3, "1.1.1")] {
+for (version, name) in [(1, "1.0"), (2, "1.1"), (3, "1.1.1"), (4, "1.1.2")] {
     print("Upgrading from \(name)")
     let file = scratch.appendingPathComponent("old \(name)/records.sqlite")
     var old: Records? = try Records(file: file, version: version)
@@ -492,6 +492,7 @@ if args.count >= 5 {
     let disks = [one, two].map { Volume.disk(of: $0) }
     check(disks[0] != nil && disks[1] != nil && disks[0] != disks[1], "two disks are told apart", "\(disks)")
     #endif
+    try randomUse(rounds: 1..<61, scratch: scratch, one: one, two: two)
     try regressions(scratch: scratch, one: one, two: two)
 }
 

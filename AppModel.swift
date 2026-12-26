@@ -565,7 +565,7 @@ final class AppModel: ObservableObject {
                 self.refresh {
                     if reason == nil && left > 0 {
                         self.tell("\(Summary.files(left)) \(left == 1 ? "was" : "were") left as \(left == 1 ? "it was" : "they were")",
-                                  "The last try at reading \(left == 1 ? "it" : "them") failed, so there is no telling what \(left == 1 ? "it holds" : "they hold") now. Check again first.")
+                                  "There is no telling how \(left == 1 ? "it is" : "they are") now, because the last try at reading failed or something has changed since. Check again first.")
                     }
                 }
             }
