@@ -182,7 +182,7 @@ final class AppModel: ObservableObject {
         locations.first { $0.id == file.location }?.volumeID.flatMap { drive(of: $0) }
     }
 
-    /// Such as "XS10001, in Holidays/2019".
+    /// Such as "Photos, in Holidays/2019".
     func whereabouts(of file: PlacedFile) -> String {
         guard let location = locations.first(where: { $0.id == file.location }) else { return "" }
         let path = location.pathOnVolume.isEmpty ? file.path : location.pathOnVolume + "/" + file.path

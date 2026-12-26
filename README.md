@@ -2,16 +2,16 @@
 
 Keeps a list of your external drives, and checks that the files on them are still good.
 
-## Installing
+## Install
 
-Needs macOS 13 or later and the Xcode Command Line Tools (`xcode-select --install`).
+Download `External.Check.zip` from the [latest release](https://github.com/RWiwNwvQPSSHclWoCVXwueZzrrgskU/ExternalCheck/releases/latest),
+unzip, and move `External Check.app` to your Applications folder. Needs macOS 13 or later.
 
-```bash
-bash build.sh
-```
+The app is ad-hoc signed but not notarized by Apple (that needs a paid developer account), so macOS warns you the first
+time you open it. Right-click the app and choose **Open**. If macOS still won't open it, go to **System Settings →
+Privacy & Security**, scroll down and click **Open Anyway**.
 
-This makes `External Check.app` and opens it. Quit it, move it to your Applications folder, and open it from there.
-It is ad-hoc signed but not notarized by Apple, so on another Mac, right-click it and choose **Open** the first time.
+Click **Allow** when macOS asks whether it may read files on a removable drive.
 
 ## What it does
 
@@ -45,13 +45,18 @@ It is ad-hoc signed but not notarized by Apple, so on another Mac, right-click i
 
 It can't repair a damaged file, and a file that was already damaged when first recorded is taken to be right.
 
-## Testing it
+## Building
+
+Needs the Xcode Command Line Tools (`xcode-select --install`).
 
 ```bash
-bash test.sh
+bash test.sh && bash build.sh
 ```
 
-It makes a temporary folder and three small disk images, tries everything on them, then removes them.
+`build.sh` compiles the app for Apple Silicon and Intel, makes the icon, signs it ad-hoc, zips it for sharing and opens
+it. Add `--no-open` to skip that.
+
+`test.sh` makes a temporary folder and three small disk images, tries everything on them, then removes them.
 Your own drives and files are not used.
 
 | File | What it does |
